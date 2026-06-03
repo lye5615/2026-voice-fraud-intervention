@@ -79,8 +79,8 @@ class CallService : LifecycleService() {
 
             // Automate intervention when scam is detected
             if (riskLevel == RiskLevel.SCAM) {
-                // Perform automated mitigation: Mute remote audio to protect victim
-                muteRemoteAudio(true)
+                // Trigger tactile vibration warning (double vibration)
+                triggerVibration()
             }
         }
 
@@ -161,6 +161,25 @@ class CallService : LifecycleService() {
         _callState.value = CallState.IDLE
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun triggerVibration() {
+        val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+        if (vibrator != null) {
+            val pattern = longArrayOf(0, 400, 200, 400) // 0ms delay, 400ms vibrate, 200ms sleep, 400ms vibrate
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(
+                    android.os.VibrationEffect.createWaveform(
+                        pattern,
+                        -1
+                    )
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(pattern, -1)
+            }
+            Log.d(TAG, "Tactile double vibration alert triggered")
+        }
     }
 
     private fun createNotificationChannel() {

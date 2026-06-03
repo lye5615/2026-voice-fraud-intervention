@@ -22,6 +22,7 @@ class WebRtcManager(
     private var remotePeerConnection: PeerConnection? = null // Used for loopback test
     private var localAudioTrack: AudioTrack? = null
     private var localAudioSource: AudioSource? = null
+    private var remoteAudioTrack: AudioTrack? = null
 
     // Audio states for intervention
     private var isLocalAudioMuted = false
@@ -133,6 +134,7 @@ class WebRtcManager(
                 val track = transceiver?.receiver?.track()
                 if (track is AudioTrack) {
                     Log.d(TAG, "Remote AudioTrack received via loopback connection.")
+                    remoteAudioTrack = track
                 }
             }
         })
@@ -175,6 +177,7 @@ class WebRtcManager(
      */
     fun setRemoteAudioMuted(mute: Boolean) {
         isRemoteAudioMuted = mute
+        remoteAudioTrack?.setEnabled(!mute)
         Log.d(TAG, "Remote audio mute state (Intervention): $mute")
     }
 
@@ -190,6 +193,7 @@ class WebRtcManager(
         remotePeerConnection = null
         localAudioTrack = null
         localAudioSource = null
+        remoteAudioTrack = null
         isLocalAudioMuted = false
         isRemoteAudioMuted = false
         Log.d(TAG, "WebRTC resources cleaned up.")

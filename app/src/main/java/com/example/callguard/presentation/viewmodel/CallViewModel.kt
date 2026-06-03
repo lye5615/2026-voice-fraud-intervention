@@ -62,6 +62,9 @@ class CallViewModel : ViewModel() {
     private val _isRemoteMuted = MutableStateFlow(false)
     val isRemoteMuted: StateFlow<Boolean> = _isRemoteMuted.asStateFlow()
 
+    private var localMuteJob: kotlinx.coroutines.Job? = null
+    private var remoteMuteJob: kotlinx.coroutines.Job? = null
+
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val binder = service as CallService.CallServiceBinder
@@ -104,7 +107,6 @@ class CallViewModel : ViewModel() {
                 boundService.interventionTriggered.collect { level ->
                     if (level == RiskLevel.SCAM) {
                         _showWarningOverlay.value = true
-                        _isRemoteMuted.value = true
                     }
                 }
             }
@@ -170,6 +172,32 @@ class CallViewModel : ViewModel() {
         callService?.muteRemoteAudio(!current)
     }
 
+    fun muteLocalMicFor5Seconds() {
+        localMuteJob?.cancel()
+        localMuteJob = viewModelScope.launch {
+            Log.d(TAG, "Muting local mic for 5 seconds...")
+            _isLocalMuted.value = true
+            callService?.muteLocalMic(true)
+            kotlinx.coroutines.delay(5000)
+            _isLocalMuted.value = false
+            callService?.muteLocalMic(false)
+            Log.d(TAG, "Local mic auto-unmuted after 5 seconds.")
+        }
+    }
+
+    fun muteRemoteAudioFor5Seconds() {
+        remoteMuteJob?.cancel()
+        remoteMuteJob = viewModelScope.launch {
+            Log.d(TAG, "Muting remote audio for 5 seconds...")
+            _isRemoteMuted.value = true
+            callService?.muteRemoteAudio(true)
+            kotlinx.coroutines.delay(5000)
+            _isRemoteMuted.value = false
+            callService?.muteRemoteAudio(false)
+            Log.d(TAG, "Remote audio auto-unmuted after 5 seconds.")
+        }
+    }
+
     fun dismissOverlay() {
         _showWarningOverlay.value = false
     }
@@ -200,6 +228,10 @@ class CallViewModel : ViewModel() {
     }
 
     private fun resetUiStates() {
+        localMuteJob?.cancel()
+        remoteMuteJob?.cancel()
+        localMuteJob = null
+        remoteMuteJob = null
         _transcripts.value = emptyList<TranscriptItem>()
         _riskScore.value = RiskScore(0.0f, RiskLevel.SAFE, emptyList())
         _showWarningOverlay.value = false

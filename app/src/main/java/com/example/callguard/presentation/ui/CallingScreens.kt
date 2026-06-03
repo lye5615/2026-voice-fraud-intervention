@@ -563,6 +563,9 @@ fun RiskMeter(riskScore: RiskScore) {
 
 @Composable
 fun InterventionOverlay(viewModel: CallViewModel) {
+    val isLocalMuted by viewModel.isLocalMuted.collectAsState()
+    val isRemoteMuted by viewModel.isRemoteMuted.collectAsState()
+
     Card(
         shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(containerColor = Color(0xD22E0D11)), // Dark red glassmorphism style
@@ -581,22 +584,98 @@ fun InterventionOverlay(viewModel: CallViewModel) {
             Text(
                 "⚠️ 보이스피싱 강력 위험 경고!",
                 color = AccentRed,
-                fontSize = 24.sp,
+                fontSize = 22.sp,
                 fontWeight = FontWeight.ExtraBold,
                 textAlign = TextAlign.Center
             )
             
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(16.dp))
             
             Text(
-                "통화 중 금융 사기 패턴이 감지되었습니다.\n사기 예방을 위해 상대방 음성이 3초간 차단되었으며, 피해를 보지 않기 위해 전화를 바로 끊으십시오.",
+                "통화 중 금융 사기 패턴이 감지되었습니다.\n피해를 막기 위해 아래 대응 도구를 사용하거나 즉시 전화를 끊으십시오.",
                 color = TextLight,
-                fontSize = 14.sp,
+                fontSize = 13.sp,
                 textAlign = TextAlign.Center,
-                lineHeight = 22.sp
+                lineHeight = 20.sp
             )
             
-            Spacer(modifier = Modifier.height(40.dp))
+            Spacer(modifier = Modifier.height(24.dp))
+            
+            // --- 사용자 대응 도구 섹션 ---
+            Text(
+                "사용자 대응 도구",
+                color = TextLight,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.Start)
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(TextDark.copy(alpha = 0.5f))
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // 마이크 차단 버튼
+                Button(
+                    onClick = { viewModel.muteLocalMicFor5Seconds() },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isLocalMuted) AccentRed else Color.DarkGray
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(55.dp)
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = if (isLocalMuted) "마이크 차단 중" else "마이크 차단",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (isLocalMuted) "잠시만 대기..." else "(5초간 차단)",
+                            color = TextLight.copy(alpha = 0.7f),
+                            fontSize = 9.sp
+                        )
+                    }
+                }
+
+                // 상대방 음성 차단 버튼
+                Button(
+                    onClick = { viewModel.muteRemoteAudioFor5Seconds() },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isRemoteMuted) AccentRed else Color.DarkGray
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(55.dp)
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = if (isRemoteMuted) "상대 음성 차단 중" else "상대방 음성 차단",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (isRemoteMuted) "잠시만 대기..." else "(5초간 차단)",
+                            color = TextLight.copy(alpha = 0.7f),
+                            fontSize = 9.sp
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(32.dp))
             
             Button(
                 onClick = { viewModel.endCall() },
