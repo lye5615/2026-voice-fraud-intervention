@@ -55,6 +55,20 @@ class CallViewModel : ViewModel() {
     private val _showWarningOverlay = MutableStateFlow(false)
     val showWarningOverlay: StateFlow<Boolean> = _showWarningOverlay.asStateFlow()
 
+    private val _serverIp = MutableStateFlow("192.168.0.2")
+    val serverIp: StateFlow<String> = _serverIp.asStateFlow()
+
+    private val _roomId = MutableStateFlow("1234")
+    val roomId: StateFlow<String> = _roomId.asStateFlow()
+
+    fun updateServerIp(ip: String) {
+        _serverIp.value = ip
+    }
+
+    fun updateRoomId(id: String) {
+        _roomId.value = id
+    }
+
     // Audio status states
     private val _isLocalMuted = MutableStateFlow(false)
     val isLocalMuted: StateFlow<Boolean> = _isLocalMuted.asStateFlow()
@@ -151,6 +165,44 @@ class CallViewModel : ViewModel() {
             }
             callService?.startInAppCall()
         }
+    }
+
+    fun initiateP2PCall(context: Context, ip: String, room: String) {
+        val intent = Intent(context, CallService::class.java)
+        context.startService(intent)
+
+        viewModelScope.launch {
+            if (!isServiceBound) {
+                bindCallService(context)
+            }
+            var count = 0
+            while (callService == null && count < 20) {
+                kotlinx.coroutines.delay(100)
+                count++
+            }
+            callService?.startP2PCall(ip, room)
+        }
+    }
+
+    fun startIncomingCallListener(context: Context, ip: String, room: String) {
+        val intent = Intent(context, CallService::class.java)
+        context.startService(intent)
+
+        viewModelScope.launch {
+            if (!isServiceBound) {
+                bindCallService(context)
+            }
+            var count = 0
+            while (callService == null && count < 20) {
+                kotlinx.coroutines.delay(100)
+                count++
+            }
+            callService?.listenForIncomingCalls(ip, room)
+        }
+    }
+
+    fun acceptIncomingCall() {
+        callService?.acceptP2PCall()
     }
 
     fun endCall() {

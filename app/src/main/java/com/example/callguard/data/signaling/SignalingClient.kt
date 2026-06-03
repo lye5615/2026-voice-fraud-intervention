@@ -12,6 +12,7 @@ sealed class SignalingEvent {
     data class OfferReceived(val sdp: String) : SignalingEvent()
     data class AnswerReceived(val sdp: String) : SignalingEvent()
     data class IceCandidateReceived(val sdpMid: String, val sdpMLineIndex: Int, val sdp: String) : SignalingEvent()
+    data class TranscriptReceived(val text: String, val isFinal: Boolean) : SignalingEvent()
     object CallEnded : SignalingEvent()
 }
 
@@ -24,6 +25,7 @@ interface SignalingClient {
     fun sendOffer(sdp: String)
     fun sendAnswer(sdp: String)
     fun sendIceCandidate(sdpMid: String, sdpMLineIndex: Int, sdp: String)
+    fun sendTranscript(text: String, isFinal: Boolean)
     fun sendCallEnd()
     fun disconnect()
 }
@@ -62,6 +64,12 @@ class MockLoopbackSignalingClient : SignalingClient {
         handler.postDelayed({
             _events.tryEmit(SignalingEvent.IceCandidateReceived(sdpMid, sdpMLineIndex, sdp))
         }, 100)
+    }
+
+    override fun sendTranscript(text: String, isFinal: Boolean) {
+        handler.postDelayed({
+            _events.tryEmit(SignalingEvent.TranscriptReceived(text, isFinal))
+        }, 50)
     }
 
     override fun sendCallEnd() {

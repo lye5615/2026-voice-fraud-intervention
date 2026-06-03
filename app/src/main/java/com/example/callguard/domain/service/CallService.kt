@@ -12,8 +12,12 @@ import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.LifecycleService
+import androidx.lifecycle.lifecycleScope
 import com.example.callguard.MainActivity
 import com.example.callguard.R
+import com.example.callguard.data.signaling.SignalingClient
+import com.example.callguard.data.signaling.SignalingEvent
+import com.example.callguard.data.signaling.WebSocketSignalingClient
 import com.example.callguard.data.webrtc.WebRtcManager
 import com.example.callguard.domain.interfaces.RiskLevel
 import com.example.callguard.domain.interfaces.RiskScore
@@ -25,6 +29,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import org.vosk.Model
+import org.vosk.android.StorageService
 
 /**
  * Foreground service to manage active call state and process audio.
@@ -51,6 +58,9 @@ class CallService : LifecycleService() {
     // Expose flow states for UI observation
     private val _callState = MutableStateFlow(CallState.IDLE)
     val callState: StateFlow<CallState> = _callState
+
+    private var signalingClient: SignalingClient? = null
+    private var pendingOfferSdp: String? = null
 
     private val _interventionTriggered = MutableSharedFlow<RiskLevel>(extraBufferCapacity = 8)
     val interventionTriggered: SharedFlow<RiskLevel> = _interventionTriggered
@@ -102,6 +112,38 @@ class CallService : LifecycleService() {
                 audioPipeline.onRemoteAudioFrame(data, sampleRate, channels)
             }
         )
+
+        // 4. Initialize Vosk Offline STT Model
+        initVoskModel()
+
+        // 5. Observe local STT transcripts and send to remote device via signaling
+        lifecycleScope.launch {
+            localSpeechRecognizer.transcript.collect { text ->
+                Log.d(TAG, "Sending final transcript: $text")
+                signalingClient?.sendTranscript(text, isFinal = true)
+            }
+        }
+
+        lifecycleScope.launch {
+            localSpeechRecognizer.partialTranscript.collect { text ->
+                Log.d(TAG, "Sending partial transcript: $text")
+                signalingClient?.sendTranscript(text, isFinal = false)
+            }
+        }
+    }
+
+    private fun initVoskModel() {
+        Log.d(TAG, "Initializing Vosk Model from assets...")
+        StorageService.unpack(this, "model-ko", "model",
+            { model: Model ->
+                Log.d(TAG, "Vosk Model loaded successfully")
+                localSpeechRecognizer.setModel(model)
+                remoteSpeechRecognizer.setModel(model)
+            },
+            { exception: Exception ->
+                Log.e(TAG, "Failed to unpack Vosk model: ${exception.message}")
+            }
+        )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -136,6 +178,93 @@ class CallService : LifecycleService() {
         )
     }
 
+    fun startP2PCall(ip: String, roomId: String) {
+        val serverUri = "ws://$ip:8080"
+        Log.d(TAG, "Starting P2P call with Signaling Server: $serverUri, Room: $roomId")
+        _callState.value = CallState.RINGING
+
+        signalingClient = WebSocketSignalingClient(serverUri, roomId).also { client ->
+            client.connect()
+            lifecycleScope.launch {
+                client.events.collect { event ->
+                    handleSignalingEvent(event)
+                }
+            }
+        }
+
+        webRtcManager.startLocalAudioCapture()
+
+        webRtcManager.initiateP2PCall(
+            onIceCandidate = { candidate ->
+                signalingClient?.sendIceCandidate(candidate.sdpMid, candidate.sdpMLineIndex, candidate.sdp)
+            },
+            onOfferCreated = { sdp ->
+                Log.d(TAG, "P2P SDP Offer created. Sending to signaling...")
+                signalingClient?.sendOffer(sdp.description)
+            }
+        )
+    }
+
+    fun listenForIncomingCalls(ip: String, roomId: String) {
+        val serverUri = "ws://$ip:8080"
+        Log.d(TAG, "Listening for incoming calls on Room: $roomId")
+
+        signalingClient = WebSocketSignalingClient(serverUri, roomId).also { client ->
+            client.connect()
+            lifecycleScope.launch {
+                client.events.collect { event ->
+                    handleSignalingEvent(event)
+                }
+            }
+        }
+    }
+
+    fun acceptP2PCall() {
+        val offerSdp = pendingOfferSdp ?: return
+        Log.d(TAG, "Accepting incoming P2P call...")
+
+        webRtcManager.startLocalAudioCapture()
+
+        webRtcManager.acceptP2PCall(
+            offerSdp = offerSdp,
+            onIceCandidate = { candidate ->
+                signalingClient?.sendIceCandidate(candidate.sdpMid, candidate.sdpMLineIndex, candidate.sdp)
+            },
+            onAnswerCreated = { sdp ->
+                Log.d(TAG, "P2P SDP Answer created. Sending to signaling...")
+                signalingClient?.sendAnswer(sdp.description)
+                _callState.value = CallState.CONNECTED
+            }
+        )
+    }
+
+    private fun handleSignalingEvent(event: SignalingEvent) {
+        when (event) {
+            is SignalingEvent.OfferReceived -> {
+                Log.d(TAG, "Signaling: OfferReceived")
+                pendingOfferSdp = event.sdp
+                _callState.value = CallState.RINGING
+            }
+            is SignalingEvent.AnswerReceived -> {
+                Log.d(TAG, "Signaling: AnswerReceived")
+                webRtcManager.handleAnswer(event.sdp)
+                _callState.value = CallState.CONNECTED
+            }
+            is SignalingEvent.IceCandidateReceived -> {
+                Log.d(TAG, "Signaling: IceCandidateReceived")
+                webRtcManager.handleIceCandidate(event.sdpMid, event.sdpMLineIndex, event.sdp)
+            }
+            is SignalingEvent.TranscriptReceived -> {
+                Log.d(TAG, "Signaling: TranscriptReceived -> ${event.text} (isFinal=${event.isFinal})")
+                remoteSpeechRecognizer.injectPhrase(event.text, event.isFinal)
+            }
+            is SignalingEvent.CallEnded -> {
+                Log.d(TAG, "Signaling: CallEnded")
+                hangUpCall()
+            }
+        }
+    }
+
     /**
      * Mute local microphone input.
      */
@@ -156,6 +285,12 @@ class CallService : LifecycleService() {
     fun hangUpCall() {
         Log.d(TAG, "Hanging up active call")
         _callState.value = CallState.DISCONNECTED
+        
+        signalingClient?.sendCallEnd()
+        signalingClient?.disconnect()
+        signalingClient = null
+        pendingOfferSdp = null
+
         webRtcManager.stopCall()
         audioPipeline.reset()
         _callState.value = CallState.IDLE

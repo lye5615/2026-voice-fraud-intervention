@@ -85,6 +85,7 @@ dependencies {
     // Vosk STT Library
     implementation("net.java.dev.jna:jna:5.13.0@aar")
     implementation("com.alphacephei:vosk-android:0.3.32")
+    implementation("org.java-websocket:Java-WebSocket:1.5.4")
 
     // Testing
     testImplementation("junit:junit:4.13.2")

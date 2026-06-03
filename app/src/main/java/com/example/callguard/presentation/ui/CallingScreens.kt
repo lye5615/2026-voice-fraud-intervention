@@ -79,6 +79,9 @@ fun DialScreen(viewModel: CallViewModel) {
     var phoneNumber by remember { mutableStateOf("") }
     var presetPhraseInput by remember { mutableStateOf("") }
 
+    val serverIp by viewModel.serverIp.collectAsState()
+    val roomId by viewModel.roomId.collectAsState()
+
     val presetPhrases = listOf(
         "안녕하세요 최검사입니다.",
         "계좌에서 안전자금으로 송금하십시오.",
@@ -88,34 +91,107 @@ fun DialScreen(viewModel: CallViewModel) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         // App Branding / Header
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(top = 40.dp)
+            modifier = Modifier.padding(top = 20.dp)
         ) {
             Text(
                 text = "CallGuard",
                 style = TextStyle(
                     brush = Brush.horizontalGradient(listOf(PrimaryCyan, PrimaryPurple)),
-                    fontSize = 38.sp,
+                    fontSize = 32.sp,
                     fontWeight = FontWeight.ExtraBold,
                     textAlign = TextAlign.Center
                 )
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = "Voice Phishing Detection & Intervention Research App",
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 color = TextDark,
                 textAlign = TextAlign.Center
             )
         }
 
-        // Dial Field
+        // P2P Calling Configuration Card
+        Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = ThemeCardBg),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(
+                    "실제 1:1 P2P 전화 연결",
+                    color = PrimaryCyan,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                OutlinedTextField(
+                    value = serverIp,
+                    onValueChange = { viewModel.updateServerIp(it) },
+                    label = { Text("시그널링 서버 IP", color = TextDark) },
+                    shape = RoundedCornerShape(8.dp),
+                    colors = TextFieldDefaults.outlinedTextFieldColors(
+                        focusedBorderColor = PrimaryCyan,
+                        unfocusedBorderColor = ThemeBackground,
+                        containerColor = ThemeBackground
+                    ),
+                    textStyle = LocalTextStyle.current.copy(color = TextLight, fontSize = 14.sp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                OutlinedTextField(
+                    value = roomId,
+                    onValueChange = { viewModel.updateRoomId(it) },
+                    label = { Text("방 번호 (Room ID)", color = TextDark) },
+                    shape = RoundedCornerShape(8.dp),
+                    colors = TextFieldDefaults.outlinedTextFieldColors(
+                        focusedBorderColor = PrimaryCyan,
+                        unfocusedBorderColor = ThemeBackground,
+                        containerColor = ThemeBackground
+                    ),
+                    textStyle = LocalTextStyle.current.copy(color = TextLight, fontSize = 14.sp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { viewModel.initiateP2PCall(context, serverIp, roomId) },
+                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryCyan),
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("전화 걸기", color = Color.Black, fontWeight = FontWeight.Bold)
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    Button(
+                        onClick = { viewModel.startIncomingCallListener(context, serverIp, roomId) },
+                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryPurple),
+                        modifier = Modifier.weight(1f).height(48.dp),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text("수신 대기", color = Color.Black, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // Loopback / Dial Area
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.fillMaxWidth()
@@ -123,30 +199,29 @@ fun DialScreen(viewModel: CallViewModel) {
             OutlinedTextField(
                 value = phoneNumber,
                 onValueChange = { phoneNumber = it },
-                label = { Text("전화번호 입력", color = TextDark) },
-                shape = RoundedCornerShape(16.dp),
+                label = { Text("시험 전화번호", color = TextDark) },
+                shape = RoundedCornerShape(12.dp),
                 colors = TextFieldDefaults.outlinedTextFieldColors(
                     focusedBorderColor = PrimaryCyan,
                     unfocusedBorderColor = ThemeCardBg,
                     containerColor = ThemeCardBg
                 ),
-                textStyle = LocalTextStyle.current.copy(color = TextLight, fontSize = 20.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center),
+                textStyle = LocalTextStyle.current.copy(color = TextLight, fontSize = 16.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(68.dp)
+                    .height(56.dp)
             )
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Big Gradient Call Button
             Button(
                 onClick = { viewModel.initiateCall(context) },
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
                 contentPadding = PaddingValues(),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(58.dp)
+                    .height(48.dp)
             ) {
                 Box(
                     modifier = Modifier
@@ -160,7 +235,7 @@ fun DialScreen(viewModel: CallViewModel) {
                         Text(
                             "시험 통화 시작 (Loopback)",
                             color = Color.Black,
-                            fontSize = 16.sp,
+                            fontSize = 14.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -170,20 +245,20 @@ fun DialScreen(viewModel: CallViewModel) {
 
         // Test Simulation panel
         Card(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = ThemeCardBg),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 20.dp)
+                .padding(bottom = 8.dp)
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
+            Column(modifier = Modifier.padding(12.dp)) {
                 Text(
                     "AI 파이프라인 시뮬레이션 도구",
                     color = PrimaryCyan,
-                    fontSize = 14.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 
                 presetPhrases.forEach { phrase ->
                     OutlinedButton(
@@ -191,26 +266,28 @@ fun DialScreen(viewModel: CallViewModel) {
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextLight)
+                            .padding(vertical = 2.dp)
+                            .height(36.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextLight),
+                        contentPadding = PaddingValues(horizontal = 8.dp)
                     ) {
-                        Text(phrase, fontSize = 12.sp, maxLines = 1)
+                        Text(phrase, fontSize = 11.sp, maxLines = 1)
                     }
                 }
                 
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(modifier = Modifier.fillMaxWidth()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(
                         value = presetPhraseInput,
                         onValueChange = { presetPhraseInput = it },
                         placeholder = { Text("테스트 대사 입력", color = TextDark) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).height(48.dp),
                         colors = TextFieldDefaults.outlinedTextFieldColors(
                             focusedBorderColor = PrimaryPurple,
                             unfocusedBorderColor = ThemeBackground,
                             containerColor = ThemeBackground
                         ),
-                        textStyle = LocalTextStyle.current.copy(color = TextLight, fontSize = 12.sp)
+                        textStyle = LocalTextStyle.current.copy(color = TextLight, fontSize = 11.sp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
@@ -218,9 +295,11 @@ fun DialScreen(viewModel: CallViewModel) {
                             viewModel.initiateCall(context)
                             viewModel.simulateRemoteSpeech(presetPhraseInput)
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryPurple)
+                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryPurple),
+                        modifier = Modifier.height(48.dp),
+                        shape = RoundedCornerShape(8.dp)
                     ) {
-                        Text("통화 후 전송", fontSize = 11.sp, color = Color.Black, fontWeight = FontWeight.Bold)
+                        Text("통화 후 전송", fontSize = 10.sp, color = Color.Black, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -240,6 +319,8 @@ fun RingingScreen(viewModel: CallViewModel) {
         ), label = "scale"
     )
 
+    val roomId by viewModel.roomId.collectAsState()
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -250,7 +331,7 @@ fun RingingScreen(viewModel: CallViewModel) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text("안전 연결 호출 중", color = TextDark, fontSize = 16.sp)
             Spacer(modifier = Modifier.height(8.dp))
-            Text("시험 루프백 단말기", color = TextLight, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            Text("연결 방 번호: $roomId", color = TextLight, fontSize = 28.sp, fontWeight = FontWeight.Bold)
         }
 
         // Pulsing Circle Avatar
@@ -282,14 +363,30 @@ fun RingingScreen(viewModel: CallViewModel) {
             }
         }
 
-        // Decline Button
-        FloatingActionButton(
-            onClick = { viewModel.endCall() },
-            containerColor = AccentRed,
-            shape = CircleShape,
-            modifier = Modifier.size(72.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Filled.CallEnd, contentDescription = "Decline", tint = Color.White, modifier = Modifier.size(32.dp))
+            // Accept Button
+            FloatingActionButton(
+                onClick = { viewModel.acceptIncomingCall() },
+                containerColor = SafeGreen,
+                shape = CircleShape,
+                modifier = Modifier.size(72.dp)
+            ) {
+                Icon(Icons.Filled.Call, contentDescription = "Accept", tint = Color.Black, modifier = Modifier.size(32.dp))
+            }
+
+            // Decline Button
+            FloatingActionButton(
+                onClick = { viewModel.endCall() },
+                containerColor = AccentRed,
+                shape = CircleShape,
+                modifier = Modifier.size(72.dp)
+            ) {
+                Icon(Icons.Filled.CallEnd, contentDescription = "Decline", tint = Color.White, modifier = Modifier.size(32.dp))
+            }
         }
     }
 }

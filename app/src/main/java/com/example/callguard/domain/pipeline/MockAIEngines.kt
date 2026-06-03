@@ -135,9 +135,13 @@ class MockSpeechRecognizer(private val context: Context) : SpeechRecognizer {
     /**
      * Allows UI or testing to directly inject a phishing script line.
      */
-    fun injectPhrase(phrase: String) {
+    fun injectPhrase(phrase: String, isFinal: Boolean = true) {
         scope.launch {
-            _transcript.emit(phrase)
+            if (isFinal) {
+                _transcript.emit(phrase)
+            } else {
+                _partialTranscript.emit(phrase)
+            }
         }
     }
 

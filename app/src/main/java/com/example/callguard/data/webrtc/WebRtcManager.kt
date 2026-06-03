@@ -20,6 +20,7 @@ class WebRtcManager(
     private var factory: PeerConnectionFactory? = null
     private var localPeerConnection: PeerConnection? = null
     private var remotePeerConnection: PeerConnection? = null // Used for loopback test
+    private var peerConnection: PeerConnection? = null // Used for actual P2P call
     private var localAudioTrack: AudioTrack? = null
     private var localAudioSource: AudioSource? = null
 
@@ -161,6 +162,116 @@ class WebRtcManager(
         }, constraints)
     }
 
+    private fun getRtcConfig(): PeerConnection.RTCConfiguration {
+        val iceServers = listOf(
+            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()
+        )
+        return PeerConnection.RTCConfiguration(iceServers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+        }
+    }
+
+    /**
+     * Set up PeerConnection as the Caller (initiates call).
+     */
+    fun initiateP2PCall(
+        onIceCandidate: (IceCandidate) -> Unit,
+        onOfferCreated: (SessionDescription) -> Unit
+    ) {
+        val factory = factory ?: return
+        val rtcConfig = getRtcConfig()
+
+        peerConnection = factory.createPeerConnection(rtcConfig, object : PeerConnectionObserverAdapter() {
+            override fun onIceCandidate(candidate: IceCandidate?) {
+                candidate?.let {
+                    Log.d(TAG, "Local P2P PC IceCandidate: $it")
+                    onIceCandidate(it)
+                }
+            }
+
+            override fun onTrack(transceiver: RtpTransceiver?) {
+                Log.d(TAG, "Remote P2P AudioTrack received.")
+            }
+        })
+
+        // Add local audio track
+        localAudioTrack?.let {
+            peerConnection?.addTrack(it, listOf("stream_id"))
+        }
+
+        // Create Offer
+        val constraints = MediaConstraints()
+        peerConnection?.createOffer(object : SdpObserverAdapter() {
+            override fun onCreateSuccess(desc: SessionDescription?) {
+                desc?.let {
+                    peerConnection?.setLocalDescription(SdpObserverAdapter(), it)
+                    onOfferCreated(it)
+                }
+            }
+        }, constraints)
+    }
+
+    /**
+     * Set up PeerConnection as the Callee (accepts call).
+     */
+    fun acceptP2PCall(
+        offerSdp: String,
+        onIceCandidate: (IceCandidate) -> Unit,
+        onAnswerCreated: (SessionDescription) -> Unit
+    ) {
+        val factory = factory ?: return
+        val rtcConfig = getRtcConfig()
+
+        peerConnection = factory.createPeerConnection(rtcConfig, object : PeerConnectionObserverAdapter() {
+            override fun onIceCandidate(candidate: IceCandidate?) {
+                candidate?.let {
+                    Log.d(TAG, "Local P2P PC IceCandidate: $it")
+                    onIceCandidate(it)
+                }
+            }
+
+            override fun onTrack(transceiver: RtpTransceiver?) {
+                Log.d(TAG, "Remote P2P AudioTrack received.")
+            }
+        })
+
+        // Add local audio track
+        localAudioTrack?.let {
+            peerConnection?.addTrack(it, listOf("stream_id"))
+        }
+
+        // Set Remote Offer Description and create Answer
+        val offerDesc = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
+        peerConnection?.setRemoteDescription(object : SdpObserverAdapter() {
+            override fun onSetSuccess() {
+                Log.d(TAG, "Set Remote Offer Success. Creating Answer...")
+                val constraints = MediaConstraints()
+                peerConnection?.createAnswer(object : SdpObserverAdapter() {
+                    override fun onCreateSuccess(desc: SessionDescription?) {
+                        desc?.let {
+                            peerConnection?.setLocalDescription(SdpObserverAdapter(), desc)
+                            onAnswerCreated(desc)
+                        }
+                    }
+                }, constraints)
+            }
+        }, offerDesc)
+    }
+
+    fun handleAnswer(answerSdp: String) {
+        val answerDesc = SessionDescription(SessionDescription.Type.ANSWER, answerSdp)
+        peerConnection?.setRemoteDescription(SdpObserverAdapter(), answerDesc)
+        Log.d(TAG, "Remote Answer description set.")
+    }
+
+    fun handleIceCandidate(sdpMid: String, sdpMLineIndex: Int, sdp: String) {
+        val candidate = IceCandidate(sdpMid, sdpMLineIndex, sdp)
+        peerConnection?.addIceCandidate(candidate)
+        Log.d(TAG, "Remote IceCandidate added: $sdp")
+    }
+
+
+
     /**
      * Mutes/Unmutes local microphone.
      */
@@ -182,10 +293,12 @@ class WebRtcManager(
      * Cleans up all WebRTC resources when call ends.
      */
     fun stopCall() {
+        peerConnection?.close()
         localPeerConnection?.close()
         remotePeerConnection?.close()
         localAudioSource?.dispose()
 
+        peerConnection = null
         localPeerConnection = null
         remotePeerConnection = null
         localAudioTrack = null
