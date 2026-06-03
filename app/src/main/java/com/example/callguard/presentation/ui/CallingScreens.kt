@@ -146,7 +146,7 @@ fun DialScreen(viewModel: CallViewModel) {
                 contentPadding = PaddingValues(),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(58.dp)
+                    .height(52.dp)
             ) {
                 Box(
                     modifier = Modifier
@@ -158,9 +158,40 @@ fun DialScreen(viewModel: CallViewModel) {
                         Icon(Icons.Filled.Call, contentDescription = "Call", tint = Color.Black)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            "시험 통화 시작 (Loopback)",
+                            "시험 통화",
                             color = Color.Black,
                             fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Mock Mic Functional Test Button
+            Button(
+                onClick = { viewModel.initiateMockMicCall(context) },
+                shape = RoundedCornerShape(20.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
+                contentPadding = PaddingValues(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Brush.horizontalGradient(listOf(Color(0xFF8B5CF6), Color(0xFFD946EF)))),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Mic, contentDescription = "Mic Test", tint = Color.White)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            "기능 테스트 통화 (마이크 사용)",
+                            color = Color.White,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }

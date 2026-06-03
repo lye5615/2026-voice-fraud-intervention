@@ -155,6 +155,26 @@ class CallViewModel : ViewModel() {
         }
     }
 
+    /**
+     * Start the Mock Mic Call for function testing on a single device
+     */
+    fun initiateMockMicCall(context: Context) {
+        val intent = Intent(context, CallService::class.java)
+        context.startService(intent)
+        
+        viewModelScope.launch {
+            if (!isServiceBound) {
+                bindCallService(context)
+            }
+            var count = 0
+            while (callService == null && count < 20) {
+                kotlinx.coroutines.delay(100)
+                count++
+            }
+            callService?.startMockMicCall()
+        }
+    }
+
     fun endCall() {
         callService?.hangUpCall()
         resetUiStates()

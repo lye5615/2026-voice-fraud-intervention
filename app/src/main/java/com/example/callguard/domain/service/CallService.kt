@@ -79,8 +79,11 @@ class CallService : LifecycleService() {
 
             // Automate intervention when scam is detected
             if (riskLevel == RiskLevel.SCAM) {
-                // Trigger tactile vibration warning (double vibration)
+                // Trigger tactile vibration warning
                 triggerVibration()
+
+                // Perform automated mitigation: Mute remote audio to protect victim
+                muteRemoteAudio(true)
             }
         }
 
@@ -137,6 +140,16 @@ class CallService : LifecycleService() {
     }
 
     /**
+     * Directly starts microphone capture thread without WebRTC loops for mock testing.
+     */
+    fun startMockMicCall() {
+        _callState.value = CallState.RINGING
+        webRtcManager.startMicrophoneCapture()
+        _callState.value = CallState.CONNECTED
+    }
+
+
+    /**
      * Mute local microphone input.
      */
     fun muteLocalMic(mute: Boolean) {
@@ -156,6 +169,7 @@ class CallService : LifecycleService() {
     fun hangUpCall() {
         Log.d(TAG, "Hanging up active call")
         _callState.value = CallState.DISCONNECTED
+        webRtcManager.stopMicrophoneCapture()
         webRtcManager.stopCall()
         audioPipeline.reset()
         _callState.value = CallState.IDLE
@@ -166,19 +180,18 @@ class CallService : LifecycleService() {
     private fun triggerVibration() {
         val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
         if (vibrator != null) {
-            val pattern = longArrayOf(0, 400, 200, 400) // 0ms delay, 400ms vibrate, 200ms sleep, 400ms vibrate
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 vibrator.vibrate(
-                    android.os.VibrationEffect.createWaveform(
-                        pattern,
-                        -1
+                    android.os.VibrationEffect.createOneShot(
+                        500,
+                        android.os.VibrationEffect.DEFAULT_AMPLITUDE
                     )
                 )
             } else {
                 @Suppress("DEPRECATION")
-                vibrator.vibrate(pattern, -1)
+                vibrator.vibrate(500)
             }
-            Log.d(TAG, "Tactile double vibration alert triggered")
+            Log.d(TAG, "Tactile vibration alert triggered for 500ms")
         }
     }
 

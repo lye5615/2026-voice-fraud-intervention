@@ -2,6 +2,10 @@ package com.example.callguard.data.webrtc
 
 import android.content.Context
 import android.util.Log
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import kotlin.concurrent.thread
 import org.webrtc.*
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
@@ -23,6 +27,11 @@ class WebRtcManager(
     private var localAudioTrack: AudioTrack? = null
     private var localAudioSource: AudioSource? = null
     private var remoteAudioTrack: AudioTrack? = null
+
+    // AudioRecord capture variables
+    private var audioRecord: AudioRecord? = null
+    private var isRecording = false
+    private var recordingThread: Thread? = null
 
     // Audio states for intervention
     private var isLocalAudioMuted = false
@@ -179,6 +188,69 @@ class WebRtcManager(
         isRemoteAudioMuted = mute
         remoteAudioTrack?.setEnabled(!mute)
         Log.d(TAG, "Remote audio mute state (Intervention): $mute")
+    }
+
+    fun startMicrophoneCapture() {
+        if (isRecording) return
+        isRecording = true
+
+        val sampleRate = 16000
+        val channelConfig = AudioFormat.CHANNEL_IN_MONO
+        val audioFormat = AudioFormat.ENCODING_PCM_16BIT
+        val bufferSize = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
+
+        try {
+            audioRecord = AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                sampleRate,
+                channelConfig,
+                audioFormat,
+                bufferSize
+            )
+
+            audioRecord?.startRecording()
+            Log.d(TAG, "AudioRecord started recording at $sampleRate Hz")
+
+            recordingThread = thread(start = true) {
+                val buffer = ByteArray(bufferSize)
+                while (isRecording) {
+                    val read = audioRecord?.read(buffer, 0, buffer.size) ?: -1
+                    if (read > 0) {
+                        val readData = buffer.copyOf(read)
+                        
+                        if (!isLocalAudioMuted) {
+                            localAudioCallback(readData, sampleRate, 1)
+                            
+                            if (!isRemoteAudioMuted) {
+                                remoteAudioCallback(readData.clone(), sampleRate, 1)
+                            } else {
+                                remoteAudioCallback(ByteArray(readData.size), sampleRate, 1)
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (e: SecurityException) {
+            Log.e(TAG, "Microphone permission not granted for AudioRecord: ${e.message}")
+            isRecording = false
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to start AudioRecord: ${e.message}")
+            isRecording = false
+        }
+    }
+
+    fun stopMicrophoneCapture() {
+        isRecording = false
+        recordingThread?.join(500)
+        recordingThread = null
+        try {
+            audioRecord?.stop()
+            audioRecord?.release()
+        } catch (e: Exception) {
+            Log.e(TAG, "Error releasing AudioRecord: ${e.message}")
+        }
+        audioRecord = null
+        Log.d(TAG, "AudioRecord stopped and released")
     }
 
     /**
