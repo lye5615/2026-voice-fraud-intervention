@@ -15,7 +15,7 @@ import kotlin.math.sqrt
 
 /**
  * MockSpeechRecognizer performs actual offline STT transcription using Vosk.
- * Falls back to simulation if the model is not loaded.
+ * Accepts a shared model reference to avoid concurrent unpacking and memory bloat.
  */
 class MockSpeechRecognizer(private val context: Context) : SpeechRecognizer {
     private val TAG = "MockSpeechRecognizer"
@@ -29,28 +29,16 @@ class MockSpeechRecognizer(private val context: Context) : SpeechRecognizer {
 
     private var isSpeaking = false
     
-    // Vosk Model & Recognizer
+    // Vosk Model & Recognizer (shared model assigned from service)
     private var model: Model? = null
     private var recognizer: Recognizer? = null
-    private var isModelLoading = false
 
-    init {
-        initVoskModel()
-    }
-
-    private fun initVoskModel() {
-        isModelLoading = true
-        StorageService.unpack(context, "model-ko", "model",
-            { m ->
-                model = m
-                isModelLoading = false
-                Log.d(TAG, "Vosk model loaded successfully for $TAG")
-            },
-            { e ->
-                isModelLoading = false
-                Log.e(TAG, "Failed to load Vosk model: ${e.message}")
-            }
-        )
+    /**
+     * Sets the shared Vosk model once it has been unpacked.
+     */
+    fun setModel(m: Model) {
+        this.model = m
+        Log.d(TAG, "Shared Vosk model set for recognizer")
     }
 
     override fun feedAudio(pcmData: ByteArray, sampleRate: Int, channels: Int) {
@@ -73,9 +61,16 @@ class MockSpeechRecognizer(private val context: Context) : SpeechRecognizer {
         }
 
         val rec = recognizer ?: return
+
+        // Downmix stereo to mono if WebRTC captures 2 channels (Vosk requires mono)
+        val monoPcm = if (channels > 1) {
+            convertStereoToMono(pcmData)
+        } else {
+            pcmData
+        }
         
         // Feed raw PCM audio frames to Vosk engine
-        if (rec.acceptWaveForm(pcmData, pcmData.size)) {
+        if (rec.acceptWaveForm(monoPcm, monoPcm.size)) {
             val resultJson = rec.result
             val text = parseVoskJson(resultJson, "text")
             if (text.isNotBlank()) {
@@ -93,6 +88,20 @@ class MockSpeechRecognizer(private val context: Context) : SpeechRecognizer {
                 }
             }
         }
+    }
+
+    private fun convertStereoToMono(stereoData: ByteArray): ByteArray {
+        val monoData = ByteArray(stereoData.size / 2)
+        var monoIndex = 0
+        for (i in 0 until stereoData.size step 4) {
+            if (i + 1 < stereoData.size && monoIndex + 1 < monoData.size) {
+                // Keep the left channel sample (first 2 bytes of the 16-bit stereo frame)
+                monoData[monoIndex] = stereoData[i]
+                monoData[monoIndex + 1] = stereoData[i + 1]
+                monoIndex += 2
+            }
+        }
+        return monoData
     }
 
     private fun calculateEnergy(pcmData: ByteArray) {
