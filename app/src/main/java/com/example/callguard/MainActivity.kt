@@ -82,9 +82,9 @@ class MainActivity : ComponentActivity() {
         }
 
         // Check overlay permission separately (required for intervention overlay rendering outside app boundaries)
-        if (!Settings.canDrawOverlays(this)) {
-            requestOverlayPermission()
-        }
+        // if (!Settings.canDrawOverlays(this)) {
+        //     requestOverlayPermission()
+        // }
     }
 
     private fun requestOverlayPermission() {

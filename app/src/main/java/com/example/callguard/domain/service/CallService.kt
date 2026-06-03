@@ -202,28 +202,61 @@ class CallService : LifecycleService(), android.speech.tts.TextToSpeech.OnInitLi
         if (status == android.speech.tts.TextToSpeech.SUCCESS) {
             val result = tts?.setLanguage(java.util.Locale.KOREAN)
             if (result == android.speech.tts.TextToSpeech.LANG_MISSING_DATA || result == android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED) {
-                Log.e(TAG, "Korean language is not supported or missing data for TTS")
+                Log.w(TAG, "Korean language is not supported or missing data. Trying default locale.")
+                val defaultResult = tts?.setLanguage(java.util.Locale.getDefault())
+                if (defaultResult == android.speech.tts.TextToSpeech.LANG_MISSING_DATA || defaultResult == android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED) {
+                    Log.e(TAG, "Default locale also not supported for TTS.")
+                } else {
+                    isTtsReady = true
+                    Log.d(TAG, "TTS Initialized successfully with default locale: ${java.util.Locale.getDefault()}")
+                }
             } else {
                 isTtsReady = true
                 Log.d(TAG, "TTS Initialized successfully in Korean")
             }
         } else {
-            Log.e(TAG, "TTS Initialization failed")
+            Log.e(TAG, "TTS Initialization failed with status: $status")
         }
     }
 
     fun playTtsWarning() {
-        if (isTtsReady) {
-            val text = "현재 안전한 통화를 위해 보이스피싱 위험 탐지 기능이 활성화되어 있습니다."
-            Log.d(TAG, "Playing TTS warning: $text")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                tts?.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "CallGuardWarningTts")
-            } else {
-                @Suppress("DEPRECATION")
-                tts?.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null)
+        val text = "현재 안전한 통화를 위해 보이스피싱 위험 탐지 기능이 활성화되어 있습니다."
+        Log.d(TAG, "playTtsWarning requested. ttsReady=$isTtsReady, ttsIsNull=${tts == null}")
+
+        if (tts == null) {
+            Log.d(TAG, "TTS instance is null. Initializing dynamically on demand...")
+            tts = android.speech.tts.TextToSpeech(this) { status ->
+                if (status == android.speech.tts.TextToSpeech.SUCCESS) {
+                    val result = tts?.setLanguage(java.util.Locale.KOREAN)
+                    if (result != android.speech.tts.TextToSpeech.LANG_MISSING_DATA && result != android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED) {
+                        isTtsReady = true
+                    } else {
+                        tts?.setLanguage(java.util.Locale.getDefault())
+                        isTtsReady = true
+                    }
+                    speakDirectly(text)
+                } else {
+                    Log.e(TAG, "Dynamic TTS init failed")
+                }
             }
         } else {
-            Log.w(TAG, "TTS is not ready yet")
+            speakDirectly(text)
+        }
+    }
+
+    private fun speakDirectly(text: String) {
+        Log.d(TAG, "Speaking TTS warning phrase: $text")
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                val speakResult = tts?.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "CallGuardWarningTts")
+                Log.d(TAG, "tts.speak result (Lollipop+): $speakResult")
+            } else {
+                @Suppress("DEPRECATION")
+                val speakResult = tts?.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null)
+                Log.d(TAG, "tts.speak result (Deprecated API): $speakResult")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Exception during tts.speak: ${e.message}")
         }
     }
 
