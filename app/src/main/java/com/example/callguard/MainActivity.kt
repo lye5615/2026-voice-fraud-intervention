@@ -27,16 +27,7 @@ class MainActivity : ComponentActivity() {
 
     private val PERMISSION_REQUEST_CODE = 201
 
-    // Overlay Permission launcher
-    private val overlayPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {
-        if (Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "Overlay permission granted!", Toast.LENGTH_SHORT).show()
-        } else {
-            Toast.makeText(this, "Overlay permission is required for real-time alert popups.", Toast.LENGTH_LONG).show()
-        }
-    }
+
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -81,18 +72,6 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        // Check overlay permission separately (required for intervention overlay rendering outside app boundaries)
-        // if (!Settings.canDrawOverlays(this)) {
-        //     requestOverlayPermission()
-        // }
-    }
-
-    private fun requestOverlayPermission() {
-        val intent = Intent(
-            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-            Uri.parse("package:$packageName")
-        )
-        overlayPermissionLauncher.launch(intent)
     }
 
     override fun onRequestPermissionsResult(

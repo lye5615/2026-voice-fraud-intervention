@@ -71,6 +71,9 @@ class CallService : LifecycleService(), android.speech.tts.TextToSpeech.OnInitLi
         Log.d(TAG, "CallService Created")
         createNotificationChannel()
 
+        // Initialize TTS early
+        tts = android.speech.tts.TextToSpeech(this, this)
+
         // 1. Initialize Mock AI modules
         localSpeechRecognizer = MockSpeechRecognizer(this)
         remoteSpeechRecognizer = MockSpeechRecognizer(this)
@@ -82,11 +85,8 @@ class CallService : LifecycleService(), android.speech.tts.TextToSpeech.OnInitLi
 
             // Automate intervention when scam is detected
             if (riskLevel == RiskLevel.SCAM) {
-                // Trigger tactile vibration warning
+                // Trigger tactile vibration warning (double vibration)
                 triggerVibration()
-
-                // Perform automated mitigation: Mute remote audio to protect victim
-                muteRemoteAudio(true)
             }
         }
 
@@ -183,18 +183,19 @@ class CallService : LifecycleService(), android.speech.tts.TextToSpeech.OnInitLi
     private fun triggerVibration() {
         val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
         if (vibrator != null) {
+            val pattern = longArrayOf(0, 400, 200, 400) // 0ms delay, 400ms vibrate, 200ms wait, 400ms vibrate
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 vibrator.vibrate(
-                    android.os.VibrationEffect.createOneShot(
-                        500,
-                        android.os.VibrationEffect.DEFAULT_AMPLITUDE
+                    android.os.VibrationEffect.createWaveform(
+                        pattern,
+                        -1
                     )
                 )
             } else {
                 @Suppress("DEPRECATION")
-                vibrator.vibrate(500)
+                vibrator.vibrate(pattern, -1)
             }
-            Log.d(TAG, "Tactile vibration alert triggered for 500ms")
+            Log.d(TAG, "Double tactile vibration alert triggered (400ms - 200ms - 400ms)")
         }
     }
 

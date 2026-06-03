@@ -8,8 +8,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
@@ -85,12 +87,15 @@ fun DialScreen(viewModel: CallViewModel) {
         "비밀번호와 주민등록번호를 입력하세요."
     )
 
+    val scrollState = rememberScrollState()
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .padding(24.dp)
+            .verticalScroll(scrollState),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
+        verticalArrangement = Arrangement.Top
     ) {
         // App Branding / Header
         Column(
@@ -114,6 +119,8 @@ fun DialScreen(viewModel: CallViewModel) {
                 textAlign = TextAlign.Center
             )
         }
+
+        Spacer(modifier = Modifier.height(32.dp))
 
         // Dial Field
         Column(
@@ -198,6 +205,8 @@ fun DialScreen(viewModel: CallViewModel) {
                 }
             }
         }
+
+        Spacer(modifier = Modifier.height(24.dp))
 
         // Test Simulation panel
         Card(
