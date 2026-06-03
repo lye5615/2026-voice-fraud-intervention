@@ -30,9 +30,12 @@ import kotlinx.coroutines.flow.StateFlow
  * Foreground service to manage active call state and process audio.
  * Using LifecycleService to simplify Coroutine lifecycle bindings.
  */
-class CallService : LifecycleService() {
+class CallService : LifecycleService(), android.speech.tts.TextToSpeech.OnInitListener {
     private val TAG = "CallService"
     private val NOTIFICATION_ID = 101
+
+    private var tts: android.speech.tts.TextToSpeech? = null
+    private var isTtsReady = false
     private val CHANNEL_ID = "CallServiceChannel"
 
     private val binder = CallServiceBinder()
@@ -195,6 +198,35 @@ class CallService : LifecycleService() {
         }
     }
 
+    override fun onInit(status: Int) {
+        if (status == android.speech.tts.TextToSpeech.SUCCESS) {
+            val result = tts?.setLanguage(java.util.Locale.KOREAN)
+            if (result == android.speech.tts.TextToSpeech.LANG_MISSING_DATA || result == android.speech.tts.TextToSpeech.LANG_NOT_SUPPORTED) {
+                Log.e(TAG, "Korean language is not supported or missing data for TTS")
+            } else {
+                isTtsReady = true
+                Log.d(TAG, "TTS Initialized successfully in Korean")
+            }
+        } else {
+            Log.e(TAG, "TTS Initialization failed")
+        }
+    }
+
+    fun playTtsWarning() {
+        if (isTtsReady) {
+            val text = "현재 안전한 통화를 위해 보이스피싱 위험 탐지 기능이 활성화되어 있습니다."
+            Log.d(TAG, "Playing TTS warning: $text")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                tts?.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "CallGuardWarningTts")
+            } else {
+                @Suppress("DEPRECATION")
+                tts?.speak(text, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null)
+            }
+        } else {
+            Log.w(TAG, "TTS is not ready yet")
+        }
+    }
+
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val serviceChannel = NotificationChannel(
@@ -224,6 +256,9 @@ class CallService : LifecycleService() {
 
     override fun onDestroy() {
         Log.d(TAG, "CallService Destroyed")
+        tts?.stop()
+        tts?.shutdown()
+        tts = null
         hangUpCall()
         super.onDestroy()
     }

@@ -222,6 +222,10 @@ class CallViewModel : ViewModel() {
         _showWarningOverlay.value = false
     }
 
+    fun playTtsWarning() {
+        callService?.playTtsWarning()
+    }
+
     /**
      * Simulation tool: Inject phrases on behalf of the remote participant
      */
