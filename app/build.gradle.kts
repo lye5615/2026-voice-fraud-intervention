@@ -51,7 +51,7 @@ android {
     applicationVariants.all {
         outputs.forEach { output ->
             val apkOutput = output as? com.android.build.gradle.internal.api.ApkVariantOutputImpl
-            apkOutput?.outputFileName = "CallGuard.apk"
+            apkOutput?.outputFileName = "CG_FunctionTest.apk"
         }
     }
 }
