@@ -1,97 +1,87 @@
 package com.example.callguard.domain.pipeline
 
-import com.example.callguard.domain.interfaces.RiskLevel
 import com.example.callguard.domain.interfaces.RiskScore
+import com.example.callguard.domain.model.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 
-/**
- * AudioProcessingPipeline connects WebRTC audio interception callbacks
- * with the AI analysis stages (STT -> Intent Detection -> Risk Assessment -> Intervention).
- */
 class AudioProcessingPipeline(
     val localSpeechRecognizer: MockSpeechRecognizer,
     val remoteSpeechRecognizer: MockSpeechRecognizer,
-    val scamDetector: MockScamDetector,
-    val interventionEngine: MockInterventionEngine
+    val scamDetector: MockScamDetector
 ) {
     private val scope = CoroutineScope(Dispatchers.Default)
-
-    private val _transcriptFlow = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 64) // speaker to text
-    val transcriptFlow: SharedFlow<Pair<String, String>> = _transcriptFlow
-
-    private val _partialTranscriptFlow = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 64)
-    val partialTranscriptFlow: SharedFlow<Pair<String, String>> = _partialTranscriptFlow
-
+    private val _messages = MutableSharedFlow<ConversationMessage>(extraBufferCapacity = 128)
+    val messageFlow: SharedFlow<ConversationMessage> = _messages
+    private val _keywordHits = MutableSharedFlow<Pair<MessageSource, String>>(extraBufferCapacity = 64)
+    val keywordHitFlow: SharedFlow<Pair<MessageSource, String>> = _keywordHits
     val riskScoreFlow: SharedFlow<RiskScore> = scamDetector.riskState
+    private var localPartialId: String? = null
+    private var remotePartialId: String? = null
 
     init {
-        // Collect transcripts from local speaker
-        scope.launch {
-            localSpeechRecognizer.transcript.collect { text ->
-                _transcriptFlow.emit("LOCAL" to text)
-                scamDetector.analyzeText(text)
-            }
-        }
+        scope.launch { localSpeechRecognizer.transcript.collect { text ->
+            val id = localPartialId ?: java.util.UUID.randomUUID().toString()
+            localPartialId = null
+            submit(ConversationMessage(id, text, SpeakerLabel.ME, MessageSource.LOCAL))
+        } }
+        scope.launch { remoteSpeechRecognizer.transcript.collect { text ->
+            val id = remotePartialId ?: java.util.UUID.randomUUID().toString()
+            remotePartialId = null
+            submit(ConversationMessage(id, text, SpeakerLabel.REMOTE, MessageSource.REMOTE))
+        } }
+        scope.launch { localSpeechRecognizer.partialTranscript.collect { text ->
+            val id = localPartialId ?: java.util.UUID.randomUUID().toString().also { localPartialId = it }
+            submit(ConversationMessage(id, text, SpeakerLabel.ME, MessageSource.LOCAL, isFinal = false))
+        } }
+        scope.launch { remoteSpeechRecognizer.partialTranscript.collect { text ->
+            val id = remotePartialId ?: java.util.UUID.randomUUID().toString().also { remotePartialId = it }
+            submit(ConversationMessage(id, text, SpeakerLabel.REMOTE, MessageSource.REMOTE, isFinal = false))
+        } }
+        // Local keyword hits are sent to the peer but never affect this device's victim risk state.
+        scope.launch { localSpeechRecognizer.keywordTranscript.collect { _keywordHits.emit(MessageSource.LOCAL to it) } }
+        scope.launch { remoteSpeechRecognizer.keywordTranscript.collect {
+            _keywordHits.emit(MessageSource.REMOTE to it)
+            scamDetector.analyzeText(it)
+        } }
+    }
 
-        // Collect partial transcripts from local speaker
-        scope.launch {
-            localSpeechRecognizer.partialTranscript.collect { text ->
-                _partialTranscriptFlow.emit("LOCAL" to text)
-                scamDetector.analyzeText(text)
-            }
-        }
+    private suspend fun submit(message: ConversationMessage) {
+        _messages.emit(message)
+        if (DetectionRoutingPolicy.shouldAnalyze(message)) scamDetector.analyzeText(message.text)
+    }
 
-        // Collect transcripts from remote participant
-        scope.launch {
-            remoteSpeechRecognizer.transcript.collect { text ->
-                _transcriptFlow.emit("REMOTE" to text)
-                scamDetector.analyzeText(text)
-            }
-        }
+    fun submitLocalTestMessage(message: ConversationMessage) {
+        require(message.source == MessageSource.LOCAL)
+        scope.launch { submit(message) }
+    }
 
-        // Collect partial transcripts from remote participant
+    fun submitRemoteMessage(id: String, text: String, timestamp: Long, isTestMessage: Boolean) {
         scope.launch {
-            remoteSpeechRecognizer.partialTranscript.collect { text ->
-                _partialTranscriptFlow.emit("REMOTE" to text)
-                scamDetector.analyzeText(text)
-            }
-        }
-
-        // Monitor risk updates and trigger intervention engine
-        scope.launch {
-            scamDetector.riskState.collect { risk ->
-                if (risk.level != RiskLevel.SAFE) {
-                    interventionEngine.executeIntervention(risk.level)
-                }
-            }
+            submit(ConversationMessage(id, text, SpeakerLabel.REMOTE, MessageSource.REMOTE, timestamp, isTestMessage))
         }
     }
 
-    /**
-     * Feeds captured local mic audio frames into the local speech recognizer.
-     */
-    fun onLocalAudioFrame(pcmData: ByteArray, sampleRate: Int, channels: Int) {
-        localSpeechRecognizer.feedAudio(pcmData, sampleRate, channels)
+    fun addSystemMessage(text: String) {
+        scope.launch { submit(ConversationMessage(text = text, speakerLabel = SpeakerLabel.SYSTEM, source = MessageSource.SYSTEM)) }
     }
 
-    /**
-     * Feeds captured remote audio frames into the remote speech recognizer.
-     */
-    fun onRemoteAudioFrame(pcmData: ByteArray, sampleRate: Int, channels: Int) {
-        remoteSpeechRecognizer.feedAudio(pcmData, sampleRate, channels)
-    }
+    fun analyzeRemoteKeywordText(text: String) = scamDetector.analyzeText(text)
 
-    /**
-     * Resets pipeline state for a new call.
-     */
+    fun onLocalAudioFrame(data: ByteArray, sampleRate: Int, channels: Int) =
+        localSpeechRecognizer.feedAudio(data, sampleRate, channels)
+
+    fun onRemoteAudioFrame(data: ByteArray, sampleRate: Int, channels: Int) =
+        remoteSpeechRecognizer.feedAudio(data, sampleRate, channels)
+
     fun reset() {
+        localPartialId = null
+        remotePartialId = null
         localSpeechRecognizer.reset()
         remoteSpeechRecognizer.reset()
         scamDetector.reset()
-        interventionEngine.reset()
     }
 }

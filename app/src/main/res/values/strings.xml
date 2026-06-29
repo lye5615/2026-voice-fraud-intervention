@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">CallGuard.apk</string>
+    <string name="app_name">CallGuard</string>
     <string name="call_notification_channel">Call Notifications</string>
     <string name="call_notification_title">Call Session Active</string>
     <string name="call_notification_desc">CallGuard is active and monitoring the audio pipeline.</string>

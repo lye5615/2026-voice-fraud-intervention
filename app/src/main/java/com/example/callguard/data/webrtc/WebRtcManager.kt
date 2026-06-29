@@ -1,229 +1,322 @@
 package com.example.callguard.data.webrtc
 
 import android.content.Context
+import android.media.AudioManager
 import android.util.Log
+import com.example.callguard.domain.model.ConversationMessage
 import org.webrtc.*
+import org.webrtc.audio.AudioDeviceModule
 import org.webrtc.audio.JavaAudioDeviceModule
 import java.nio.ByteBuffer
+import java.nio.charset.StandardCharsets
+import java.util.ArrayDeque
 
-/**
- * WebRtcManager coordinates PeerConnection setup, audio stream creation,
- * and interception of both local and remote PCM audio frames.
- */
 class WebRtcManager(
     private val context: Context,
     private val localAudioCallback: (ByteArray, Int, Int) -> Unit,
-    private val remoteAudioCallback: (ByteArray, Int, Int) -> Unit
+    private val onLocalIceCandidate: (IceCandidate) -> Unit,
+    private val onConnectionState: (PeerConnection.PeerConnectionState) -> Unit,
+    private val onRemoteSpeech: (ControlEvent.Speech) -> Unit,
+    private val onRemoteKeywords: (String) -> Unit,
+    private val onFraudAlertTriggered: (String) -> Unit
 ) {
-    private val TAG = "WebRtcManager"
-
     private var factory: PeerConnectionFactory? = null
-    private var localPeerConnection: PeerConnection? = null
-    private var remotePeerConnection: PeerConnection? = null // Used for loopback test
+    private var audioDeviceModule: AudioDeviceModule? = null
+    private var peerConnection: PeerConnection? = null
+    private var loopbackPeer: PeerConnection? = null
     private var localAudioTrack: AudioTrack? = null
+    private var remoteAudioTrack: AudioTrack? = null
     private var localAudioSource: AudioSource? = null
+    private var dataChannel: DataChannel? = null
+    private val pendingRemoteCandidates = ArrayDeque<IceCandidate>()
+    private val pendingControlMessages = ArrayDeque<String>()
+    private var remoteDescriptionSet = false
+    private var localMuted = false
+    private var remoteMuted = false
 
-    // Audio states for intervention
-    private var isLocalAudioMuted = false
-    private var isRemoteAudioMuted = false
+    init { initializeFactory() }
 
-    init {
-        initPeerConnectionFactory()
-    }
-
-    private fun initPeerConnectionFactory() {
-        // Initialize PeerConnectionFactory globals
-        val options = PeerConnectionFactory.InitializationOptions.builder(context)
-            .setEnableInternalTracer(true)
-            .createInitializationOptions()
-        PeerConnectionFactory.initialize(options)
-
-        // Setup the JavaAudioDeviceModule to intercept outgoing microphone audio
-        val audioDeviceModule = JavaAudioDeviceModule.builder(context)
-            .setSamplesReadyCallback { audioSamples ->
-                // Capture local mic PCM frames directly from the WebRTC recorder
-                if (!isLocalAudioMuted) {
-                    val rawData = audioSamples.data
-                    localAudioCallback(
-                        rawData,
-                        audioSamples.sampleRate,
-                        audioSamples.channelCount
-                    )
-
-                    // In a loopback test call, the local microphone stream is also the incoming remote audio stream
-                    if (!isRemoteAudioMuted) {
-                        remoteAudioCallback(
-                            rawData.clone(), // Clone to avoid buffer races
-                            audioSamples.sampleRate,
-                            audioSamples.channelCount
-                        )
-                    } else {
-                        // Muted by intervention: send blank frames to pipeline
-                        remoteAudioCallback(
-                            ByteArray(rawData.size),
-                            audioSamples.sampleRate,
-                            audioSamples.channelCount
-                        )
-                    }
-                }
+    private fun initializeFactory() {
+        PeerConnectionFactory.initialize(
+            PeerConnectionFactory.InitializationOptions.builder(context)
+                .setEnableInternalTracer(false).createInitializationOptions()
+        )
+        audioDeviceModule = JavaAudioDeviceModule.builder(context)
+            .setSamplesReadyCallback { samples ->
+                if (!localMuted) localAudioCallback(samples.data.clone(), samples.sampleRate, samples.channelCount)
             }
             .setUseHardwareAcousticEchoCanceler(true)
             .setUseHardwareNoiseSuppressor(true)
             .createAudioDeviceModule()
-
-        val factoryOptions = PeerConnectionFactory.Options()
         factory = PeerConnectionFactory.builder()
-            .setOptions(factoryOptions)
             .setAudioDeviceModule(audioDeviceModule)
             .createPeerConnectionFactory()
+        configureAudioRouting()
     }
 
-    /**
-     * Prepares the local audio source and audio track.
-     */
+    private fun configureAudioRouting() {
+        val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        manager.mode = AudioManager.MODE_IN_COMMUNICATION
+        @Suppress("DEPRECATION")
+        run { manager.isSpeakerphoneOn = true }
+    }
+
     fun startLocalAudioCapture() {
-        val factory = factory ?: return
-        val audioConstraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
-        }
-
-        localAudioSource = factory.createAudioSource(audioConstraints)
-        localAudioTrack = factory.createAudioTrack("local_audio_track", localAudioSource)
+        if (localAudioTrack != null) return
+        val source = factory?.createAudioSource(MediaConstraints()) ?: return
+        localAudioSource = source
+        localAudioTrack = factory?.createAudioTrack("callguard-audio", source)?.apply { setEnabled(true) }
     }
 
-    /**
-     * Sets up a local loopback call (Self-Call) to test the entire WebRTC and audio pipeline
-     * on a single device without a signaling server.
-     */
-    fun startLoopbackCall(
-        onOfferCreated: (SessionDescription) -> Unit,
-        onAnswerCreated: (SessionDescription) -> Unit
-    ) {
-        val factory = factory ?: return
-        val rtcConfig = PeerConnection.RTCConfiguration(emptyList()).apply {
+    fun preparePeerConnection(isCaller: Boolean) {
+        if (peerConnection != null) return
+        startLocalAudioCapture()
+        peerConnection = createPeer().also { peer ->
+            localAudioTrack?.let { peer?.addTrack(it, listOf("callguard-stream")) }
+        }
+        if (isCaller) {
+            dataChannel = peerConnection?.createDataChannel("callguard-control", DataChannel.Init())
+            dataChannel?.let(::observeDataChannel)
+        }
+    }
+
+    private fun createPeer(iceHandler: (IceCandidate) -> Unit = onLocalIceCandidate): PeerConnection? {
+        val config = PeerConnection.RTCConfiguration(emptyList()).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
         }
-
-        // 1. Setup local PeerConnection (transmits local microphone)
-        localPeerConnection = factory.createPeerConnection(rtcConfig, object : PeerConnectionObserverAdapter() {
+        return factory?.createPeerConnection(config, object : PeerConnectionObserverAdapter() {
             override fun onIceCandidate(candidate: IceCandidate?) {
-                candidate?.let {
-                    Log.d(TAG, "Local PC IceCandidate: $it")
-                    remotePeerConnection?.addIceCandidate(it)
-                }
+                candidate?.let(iceHandler)
             }
-        })
 
-        // Add local audio track to local PeerConnection
-        localAudioTrack?.let {
-            localPeerConnection?.addTrack(it, listOf("stream_id"))
-        }
-
-        // 2. Setup remote PeerConnection (receives audio stream)
-        remotePeerConnection = factory.createPeerConnection(rtcConfig, object : PeerConnectionObserverAdapter() {
-            override fun onIceCandidate(candidate: IceCandidate?) {
-                candidate?.let {
-                    Log.d(TAG, "Remote PC IceCandidate: $it")
-                    localPeerConnection?.addIceCandidate(it)
+            override fun onConnectionChange(state: PeerConnection.PeerConnectionState?) {
+                state?.let {
+                    Log.i(TAG, "Peer connection state: $it")
+                    onConnectionState(it)
                 }
             }
 
             override fun onTrack(transceiver: RtpTransceiver?) {
-                val track = transceiver?.receiver?.track()
-                if (track is AudioTrack) {
-                    Log.d(TAG, "Remote AudioTrack received via loopback connection.")
+                (transceiver?.receiver?.track() as? AudioTrack)?.let {
+                    remoteAudioTrack = it
+                    it.setEnabled(!remoteMuted)
+                    Log.i(TAG, "Remote audio track attached")
+                }
+            }
+
+            override fun onDataChannel(channel: DataChannel?) {
+                channel?.let {
+                    dataChannel = it
+                    observeDataChannel(it)
                 }
             }
         })
+    }
 
-        // 3. Initiate connection: Create Offer
-        val constraints = MediaConstraints()
-        localPeerConnection?.createOffer(object : SdpObserverAdapter() {
+    fun createOffer(onCreated: (SessionDescription) -> Unit, onError: (String) -> Unit) {
+        preparePeerConnection(true)
+        peerConnection?.createOffer(object : SdpObserverAdapter() {
             override fun onCreateSuccess(desc: SessionDescription?) {
-                desc?.let {
-                    localPeerConnection?.setLocalDescription(SdpObserverAdapter(), it)
-                    remotePeerConnection?.setRemoteDescription(SdpObserverAdapter(), it)
-                    onOfferCreated(it)
-
-                    // Create Answer on the receiving side
-                    remotePeerConnection?.createAnswer(object : SdpObserverAdapter() {
-                        override fun onCreateSuccess(answerDesc: SessionDescription?) {
-                            answerDesc?.let {
-                                remotePeerConnection?.setLocalDescription(SdpObserverAdapter(), it)
-                                localPeerConnection?.setRemoteDescription(SdpObserverAdapter(), it)
-                                onAnswerCreated(it)
-                            }
-                        }
-                    }, constraints)
-                }
+                if (desc == null) return
+                peerConnection?.setLocalDescription(object : SdpObserverAdapter() {
+                    override fun onSetSuccess() = onCreated(desc)
+                    override fun onSetFailure(error: String?) = onError(error ?: "offer local SDP 실패")
+                }, desc)
             }
-        }, constraints)
+            override fun onCreateFailure(error: String?) = onError(error ?: "offer 생성 실패")
+        }, MediaConstraints())
     }
 
-    /**
-     * Mutes/Unmutes local microphone.
-     */
+    fun receiveOffer(sdp: String, onAnswer: (SessionDescription) -> Unit, onError: (String) -> Unit) {
+        preparePeerConnection(false)
+        val offer = SessionDescription(SessionDescription.Type.OFFER, sdp)
+        peerConnection?.setRemoteDescription(object : SdpObserverAdapter() {
+            override fun onSetSuccess() {
+                remoteDescriptionSet = true
+                drainRemoteCandidates()
+                peerConnection?.createAnswer(object : SdpObserverAdapter() {
+                    override fun onCreateSuccess(answer: SessionDescription?) {
+                        if (answer == null) return
+                        peerConnection?.setLocalDescription(object : SdpObserverAdapter() {
+                            override fun onSetSuccess() = onAnswer(answer)
+                            override fun onSetFailure(error: String?) = onError(error ?: "answer local SDP 실패")
+                        }, answer)
+                    }
+                    override fun onCreateFailure(error: String?) = onError(error ?: "answer 생성 실패")
+                }, MediaConstraints())
+            }
+            override fun onSetFailure(error: String?) = onError(error ?: "offer remote SDP 실패")
+        }, offer)
+    }
+
+    fun receiveAnswer(sdp: String, onSuccess: () -> Unit, onError: (String) -> Unit) {
+        peerConnection?.setRemoteDescription(object : SdpObserverAdapter() {
+            override fun onSetSuccess() {
+                remoteDescriptionSet = true
+                drainRemoteCandidates()
+                onSuccess()
+            }
+            override fun onSetFailure(error: String?) = onError(error ?: "answer remote SDP 실패")
+        }, SessionDescription(SessionDescription.Type.ANSWER, sdp))
+    }
+
+    fun addRemoteIceCandidate(candidate: IceCandidate) {
+        if (remoteDescriptionSet) peerConnection?.addIceCandidate(candidate)
+        else pendingRemoteCandidates.addLast(candidate)
+    }
+
+    private fun drainRemoteCandidates() {
+        while (pendingRemoteCandidates.isNotEmpty()) peerConnection?.addIceCandidate(pendingRemoteCandidates.removeFirst())
+    }
+
+    private fun observeDataChannel(channel: DataChannel) {
+        channel.registerObserver(object : DataChannel.Observer {
+            override fun onBufferedAmountChange(previousAmount: Long) = Unit
+            override fun onStateChange() {
+                Log.i(TAG, "DataChannel state: ${channel.state()}")
+                if (channel.state() == DataChannel.State.OPEN) flushControlMessages()
+            }
+            override fun onMessage(buffer: DataChannel.Buffer) {
+                if (buffer.binary) return
+                val bytes = ByteArray(buffer.data.remaining())
+                buffer.data.get(bytes)
+                handleControlMessage(String(bytes, StandardCharsets.UTF_8))
+            }
+        })
+    }
+
+    private fun handleControlMessage(raw: String) {
+        try {
+            when (val event = ControlMessageCodec.decode(raw)) {
+                is ControlEvent.Speech -> onRemoteSpeech(event)
+                is ControlEvent.RemoteKeywordHint -> onRemoteKeywords(event.text)
+                is ControlEvent.FraudAlertTriggered -> onFraudAlertTriggered(event.message)
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "Bad DataChannel payload: $raw", error)
+        }
+    }
+
+    fun sendSpeechMessage(message: ConversationMessage): ControlSendResult =
+        sendControl(ControlMessageCodec.speech(message))
+
+    fun sendKeywordHint(text: String): ControlSendResult =
+        sendControl(ControlMessageCodec.keywordHint(text))
+
+    fun sendFraudAlert(message: String): ControlSendResult =
+        sendControl(ControlMessageCodec.fraudAlert(message))
+
+    private fun sendControl(message: String): ControlSendResult {
+        val channel = dataChannel
+        if (channel?.state() == DataChannel.State.OPEN) {
+            return if (channel.send(DataChannel.Buffer(ByteBuffer.wrap(message.toByteArray(StandardCharsets.UTF_8)), false))) {
+                ControlSendResult.SENT
+            } else ControlSendResult.FAILED
+        } else if (pendingControlMessages.size < 32) {
+            pendingControlMessages.addLast(message)
+            return ControlSendResult.QUEUED
+        }
+        return ControlSendResult.FAILED
+    }
+
+    private fun flushControlMessages() {
+        while (pendingControlMessages.isNotEmpty()) sendControl(pendingControlMessages.removeFirst())
+    }
+
+    fun startLoopbackCall(onOfferCreated: (SessionDescription) -> Unit, onAnswerCreated: (SessionDescription) -> Unit) {
+        startLocalAudioCapture()
+        var first: PeerConnection? = null
+        var second: PeerConnection? = null
+        first = createPeer { candidate -> second?.addIceCandidate(candidate) }
+        second = createPeer { candidate -> first?.addIceCandidate(candidate) }
+        peerConnection = first
+        loopbackPeer = second
+        localAudioTrack?.let { first?.addTrack(it, listOf("loopback")) }
+        first?.createOffer(object : SdpObserverAdapter() {
+            override fun onCreateSuccess(offer: SessionDescription?) {
+                if (offer == null) return
+                first.setLocalDescription(SdpObserverAdapter(), offer)
+                second?.setRemoteDescription(object : SdpObserverAdapter() {
+                    override fun onSetSuccess() {
+                        onOfferCreated(offer)
+                        second.createAnswer(object : SdpObserverAdapter() {
+                            override fun onCreateSuccess(answer: SessionDescription?) {
+                                if (answer == null) return
+                                second.setLocalDescription(SdpObserverAdapter(), answer)
+                                first.setRemoteDescription(object : SdpObserverAdapter() {
+                                    override fun onSetSuccess() = onAnswerCreated(answer)
+                                }, answer)
+                            }
+                        }, MediaConstraints())
+                    }
+                }, offer)
+            }
+        }, MediaConstraints())
+    }
+
     fun setLocalAudioMuted(mute: Boolean) {
-        isLocalAudioMuted = mute
+        localMuted = mute
         localAudioTrack?.setEnabled(!mute)
-        Log.d(TAG, "Local audio mute state: $mute")
     }
 
-    /**
-     * Mutes/Unmutes remote participant audio playout (Intervention action).
-     */
     fun setRemoteAudioMuted(mute: Boolean) {
-        isRemoteAudioMuted = mute
-        Log.d(TAG, "Remote audio mute state (Intervention): $mute")
+        remoteMuted = mute
+        remoteAudioTrack?.setEnabled(!mute)
     }
 
-    /**
-     * Cleans up all WebRTC resources when call ends.
-     */
     fun stopCall() {
-        localPeerConnection?.close()
-        remotePeerConnection?.close()
+        dataChannel?.unregisterObserver()
+        dataChannel?.close()
+        dataChannel?.dispose()
+        peerConnection?.close()
+        peerConnection?.dispose()
+        loopbackPeer?.close()
+        loopbackPeer?.dispose()
+        localAudioTrack?.dispose()
         localAudioSource?.dispose()
-
-        localPeerConnection = null
-        remotePeerConnection = null
+        dataChannel = null
+        peerConnection = null
+        loopbackPeer = null
         localAudioTrack = null
+        remoteAudioTrack = null
         localAudioSource = null
-        isLocalAudioMuted = false
-        isRemoteAudioMuted = false
-        Log.d(TAG, "WebRTC resources cleaned up.")
+        pendingRemoteCandidates.clear()
+        pendingControlMessages.clear()
+        remoteDescriptionSet = false
+        localMuted = false
+        remoteMuted = false
     }
+
+    fun dispose() {
+        stopCall()
+        factory?.dispose()
+        audioDeviceModule?.release()
+        factory = null
+        audioDeviceModule = null
+        val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        manager.mode = AudioManager.MODE_NORMAL
+    }
+
+    companion object { private const val TAG = "WebRtcManager" }
 }
 
-/**
- * Adapter class to minimize boilerplate for PeerConnection.Observer
- */
 open class PeerConnectionObserverAdapter : PeerConnection.Observer {
-    override fun onSignalingChange(state: PeerConnection.SignalingState?) {}
-    override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {}
-    override fun onIceConnectionReceivingChange(receiving: Boolean) {}
-    override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {}
-    override fun onIceCandidate(candidate: IceCandidate?) {}
-    override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
-    override fun onAddStream(stream: MediaStream?) {}
-    override fun onRemoveStream(stream: MediaStream?) {}
-    override fun onDataChannel(channel: DataChannel?) {}
-    override fun onRenegotiationNeeded() {}
-    override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {}
-    override fun onTrack(transceiver: RtpTransceiver?) {}
+    override fun onSignalingChange(state: PeerConnection.SignalingState?) = Unit
+    override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) = Unit
+    override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
+    override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) = Unit
+    override fun onIceCandidate(candidate: IceCandidate?) = Unit
+    override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
+    override fun onAddStream(stream: MediaStream?) = Unit
+    override fun onRemoveStream(stream: MediaStream?) = Unit
+    override fun onDataChannel(channel: DataChannel?) = Unit
+    override fun onRenegotiationNeeded() = Unit
 }
 
-/**
- * Adapter class to minimize boilerplate for SdpObserver
- */
 open class SdpObserverAdapter : SdpObserver {
-    override fun onCreateSuccess(desc: SessionDescription?) {}
-    override fun onSetSuccess() {}
-    override fun onCreateFailure(error: String?) {
-        Log.e("SdpObserverAdapter", "SDP Create Failure: $error")
-    }
-    override fun onSetFailure(error: String?) {
-        Log.e("SdpObserverAdapter", "SDP Set Failure: $error")
-    }
+    override fun onCreateSuccess(desc: SessionDescription?) = Unit
+    override fun onSetSuccess() = Unit
+    override fun onCreateFailure(error: String?) { Log.e("WebRtc", "SDP create failed: $error") }
+    override fun onSetFailure(error: String?) { Log.e("WebRtc", "SDP set failed: $error") }
 }

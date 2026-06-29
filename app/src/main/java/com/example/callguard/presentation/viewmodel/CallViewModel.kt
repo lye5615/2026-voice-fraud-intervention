@@ -1,209 +1,147 @@
 package com.example.callguard.presentation.viewmodel
 
-import android.content.ComponentName
-import android.content.Context
-import android.content.Intent
-import android.content.ServiceConnection
+import android.content.*
 import android.os.IBinder
 import android.util.Log
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.callguard.domain.interfaces.RiskLevel
-import com.example.callguard.domain.interfaces.RiskScore
+import com.example.callguard.domain.config.DetectionConfig
+import com.example.callguard.domain.interfaces.*
 import com.example.callguard.domain.service.CallService
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import com.example.callguard.domain.model.ConversationMessage
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
-/**
- * Represents a line in the call transcript, which can be partial (live typing) or final.
- */
-data class TranscriptItem(
-    val speaker: String,
-    val text: String,
-    val isFinal: Boolean
-)
-
-/**
- * CallViewModel coordinates the UI state with the CallService backend.
- * Handles binding to the Service and translating flows into Compose states.
- */
 class CallViewModel : ViewModel() {
-    private val TAG = "CallViewModel"
-
     private var callService: CallService? = null
     private var isServiceBound = false
-
-    // Service binding state Flow
-    private val _isBound = MutableStateFlow(false)
-    val isBound: StateFlow<Boolean> = _isBound.asStateFlow()
-
-    // Call state from service
+    private var serviceCollectors: Job? = null
     private val _callState = MutableStateFlow(CallService.CallState.IDLE)
-    val callState: StateFlow<CallService.CallState> = _callState.asStateFlow()
-
-    // Real-time transcript state (uses custom TranscriptItem for partial live updating)
-    private val _transcripts = MutableStateFlow<List<TranscriptItem>>(emptyList())
-    val transcripts: StateFlow<List<TranscriptItem>> = _transcripts.asStateFlow()
-
-    // Real-time risk scoring
-    private val _riskScore = MutableStateFlow(RiskScore(0.0f, RiskLevel.SAFE, emptyList()))
-    val riskScore: StateFlow<RiskScore> = _riskScore.asStateFlow()
-
-    // Control over warning overlays
-    private val _showWarningOverlay = MutableStateFlow(false)
-    val showWarningOverlay: StateFlow<Boolean> = _showWarningOverlay.asStateFlow()
-
-    // Audio status states
+    val callState = _callState.asStateFlow()
+    private val _connectionStatus = MutableStateFlow("통화 대기")
+    val connectionStatus = _connectionStatus.asStateFlow()
+    private val _sttStatus = MutableStateFlow(SttStatus.LOADING)
+    val sttStatus = _sttStatus.asStateFlow()
+    private val _transcripts = MutableStateFlow<List<ConversationMessage>>(emptyList())
+    val transcripts = _transcripts.asStateFlow()
+    private val _riskScore = MutableStateFlow(RiskScore(0f, RiskLevel.SAFE, emptyList()))
+    val riskScore = _riskScore.asStateFlow()
+    private val _warningState = MutableStateFlow(CallService.WarningState())
+    val warningState = _warningState.asStateFlow()
+    val showWarningOverlay = warningState.map { it.visible }.stateIn(
+        viewModelScope, SharingStarted.Eagerly, false
+    )
     private val _isLocalMuted = MutableStateFlow(false)
-    val isLocalMuted: StateFlow<Boolean> = _isLocalMuted.asStateFlow()
-
+    val isLocalMuted = _isLocalMuted.asStateFlow()
     private val _isRemoteMuted = MutableStateFlow(false)
-    val isRemoteMuted: StateFlow<Boolean> = _isRemoteMuted.asStateFlow()
+    val isRemoteMuted = _isRemoteMuted.asStateFlow()
 
     private val serviceConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            val binder = service as CallService.CallServiceBinder
-            val boundService = binder.getService()
-            callService = boundService
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            callService = (binder as CallService.CallServiceBinder).getService()
             isServiceBound = true
-            _isBound.value = true
-
-            // Sync states and collect flows
-            viewModelScope.launch {
-                boundService.callState.collect { state ->
-                    _callState.value = state
-                    if (state == CallService.CallState.IDLE) {
-                        resetUiStates()
-                    }
-                }
-            }
-
-            // Collect finalized speech recognition segments
-            viewModelScope.launch {
-                boundService.audioPipeline.transcriptFlow.collect { pair ->
-                    updateTranscript(pair.first, pair.second, isFinal = true)
-                }
-            }
-
-            // Collect real-time partial (live) speech recognition results
-            viewModelScope.launch {
-                boundService.audioPipeline.partialTranscriptFlow.collect { pair ->
-                    updateTranscript(pair.first, pair.second, isFinal = false)
-                }
-            }
-
-            viewModelScope.launch {
-                boundService.audioPipeline.riskScoreFlow.collect { risk ->
-                    _riskScore.value = risk
-                }
-            }
-
-            viewModelScope.launch {
-                boundService.interventionTriggered.collect { level ->
-                    if (level == RiskLevel.SCAM) {
-                        _showWarningOverlay.value = true
-                        _isRemoteMuted.value = true
-                    }
-                }
-            }
+            collectService(callService ?: return)
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            serviceCollectors?.cancel()
             callService = null
             isServiceBound = false
-            _isBound.value = false
-            Log.d(TAG, "CallService disconnected")
+        }
+    }
+
+    private fun collectService(service: CallService) {
+        serviceCollectors?.cancel()
+        serviceCollectors = viewModelScope.launch {
+            launch { service.callState.collect { _callState.value = it } }
+            launch { service.connectionStatus.collect { _connectionStatus.value = it } }
+            launch { service.sttStatus.collect { _sttStatus.value = it } }
+            launch { service.riskScore.collect { _riskScore.value = it } }
+            launch { service.warningState.collect { _warningState.value = it } }
+            launch { service.audioPipeline.messageFlow.collect(::updateTranscript) }
         }
     }
 
     fun bindCallService(context: Context) {
-        val intent = Intent(context, CallService::class.java)
-        context.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+        if (isServiceBound) return
+        context.bindService(Intent(context, CallService::class.java), serviceConnection, Context.BIND_AUTO_CREATE)
     }
 
     fun unbindCallService(context: Context) {
-        if (isServiceBound) {
-            context.unbindService(serviceConnection)
-            isServiceBound = false
-            _isBound.value = false
-        }
+        if (!isServiceBound) return
+        serviceCollectors?.cancel()
+        context.unbindService(serviceConnection)
+        isServiceBound = false
+        callService = null
     }
 
-    /**
-     * Start the Call via Service Foreground transition
-     */
-    fun initiateCall(context: Context) {
-        val intent = Intent(context, CallService::class.java)
-        context.startService(intent)
-        
-        // Wait briefly for service binding or directly call start if bound
+    fun startLanCall(context: Context, serverInput: String, roomId: String) {
+        val url = normalizeServerUrl(serverInput)
+        startAndRun(context) { it.startLanCall(url, roomId.trim()) }
+    }
+
+    fun startLoopbackCall(context: Context) = startAndRun(context) { it.startLoopbackCall() }
+
+    private fun startAndRun(context: Context, action: (CallService) -> Unit) {
+        ContextCompat.startForegroundService(context, Intent(context, CallService::class.java))
         viewModelScope.launch {
-            if (!isServiceBound) {
-                bindCallService(context)
+            if (!isServiceBound) bindCallService(context)
+            repeat(30) {
+                callService?.let { service -> action(service); return@launch }
+                delay(100)
             }
-            // Poll for binding to start calling
-            var count = 0
-            while (callService == null && count < 20) {
-                kotlinx.coroutines.delay(100)
-                count++
-            }
-            callService?.startInAppCall()
+            _connectionStatus.value = "통화 서비스 연결 시간 초과"
+            _callState.value = CallService.CallState.ERROR
         }
     }
 
-    fun endCall() {
-        callService?.hangUpCall()
-        resetUiStates()
+    fun normalizeServerUrl(input: String): String {
+        var value = input.trim().removeSuffix("/")
+        if (!value.startsWith("ws://") && !value.startsWith("wss://")) value = "ws://$value"
+        val hostPart = value.substringAfter("://")
+        if (!hostPart.contains(":")) value += ":${DetectionConfig.SIGNALING_PORT}"
+        return value
     }
+
+    fun endCall() { callService?.hangUpCall(); resetUi() }
+    fun dismissOverlay() = callService?.dismissWarning() ?: Unit
+    fun sendTestSpeech(text: String) = callService?.sendTestSpeech(text) ?: Unit
+    fun simulateRemoteSpeech(phrase: String) = sendTestSpeech(phrase)
 
     fun toggleLocalMute() {
-        val current = _isLocalMuted.value
-        _isLocalMuted.value = !current
-        callService?.muteLocalMic(!current)
+        _isLocalMuted.value = !_isLocalMuted.value
+        callService?.muteLocalMic(_isLocalMuted.value)
     }
 
     fun toggleRemoteMute() {
-        val current = _isRemoteMuted.value
-        _isRemoteMuted.value = !current
-        callService?.muteRemoteAudio(!current)
+        _isRemoteMuted.value = !_isRemoteMuted.value
+        callService?.muteRemoteAudio(_isRemoteMuted.value)
     }
 
-    fun dismissOverlay() {
-        _showWarningOverlay.value = false
+    private fun updateTranscript(message: ConversationMessage) {
+        if (message.text.isBlank()) return
+        val list = _transcripts.value.toMutableList()
+        val existingIndex = list.indexOfFirst { it.id == message.id }
+        if (existingIndex >= 0) list[existingIndex] = message else list.add(message)
+        _transcripts.value = list.takeLast(100)
     }
 
-    /**
-     * Simulation tool: Inject phrases on behalf of the remote participant
-     */
-    fun simulateRemoteSpeech(phrase: String) {
-        callService?.remoteSpeechRecognizer?.injectPhrase(phrase)
-    }
-
-    private fun updateTranscript(speaker: String, text: String, isFinal: Boolean) {
-        val currentList = _transcripts.value.toMutableList()
-        if (currentList.isNotEmpty()) {
-            val lastIndex = currentList.size - 1
-            val lastItem = currentList[lastIndex]
-            if (lastItem.speaker == speaker && !lastItem.isFinal) {
-                // Update the last partial/live transcription segment
-                currentList[lastIndex] = TranscriptItem(speaker, text, isFinal)
-            } else {
-                // Append as a new transcript line
-                currentList.add(TranscriptItem(speaker, text, isFinal))
-            }
-        } else {
-            currentList.add(TranscriptItem(speaker, text, isFinal))
-        }
-        _transcripts.value = currentList
-    }
-
-    private fun resetUiStates() {
-        _transcripts.value = emptyList<TranscriptItem>()
-        _riskScore.value = RiskScore(0.0f, RiskLevel.SAFE, emptyList())
-        _showWarningOverlay.value = false
+    private fun resetUi() {
+        _transcripts.value = emptyList()
+        _riskScore.value = RiskScore(0f, RiskLevel.SAFE, emptyList())
+        _warningState.value = CallService.WarningState()
         _isLocalMuted.value = false
         _isRemoteMuted.value = false
     }
+
+    override fun onCleared() {
+        serviceCollectors?.cancel()
+        Log.d(TAG, "ViewModel cleared")
+        super.onCleared()
+    }
+
+    companion object { private const val TAG = "CallViewModel" }
 }

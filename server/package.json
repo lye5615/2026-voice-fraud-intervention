@@ -1,0 +1,14 @@
+{
+  "name": "callguard-signaling-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Two-peer LAN WebRTC signaling server for CallGuard",
+  "main": "signaling-server.js",
+  "scripts": {
+    "start": "node signaling-server.js",
+    "test": "node --test signaling-server.test.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

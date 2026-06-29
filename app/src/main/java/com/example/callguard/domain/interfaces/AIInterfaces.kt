@@ -1,6 +1,7 @@
 package com.example.callguard.domain.interfaces
 
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Representing the risk category of the active call.
@@ -15,10 +16,14 @@ enum class RiskLevel {
  * Model structure for the result of scam analysis.
  */
 data class RiskScore(
-    val probability: Float,         // 0.0f (safe) to 1.0f (definite scam)
+    val probability: Float,
     val level: RiskLevel,
-    val matchedKeywords: List<String>
+    val matchedKeywords: List<String>,
+    val uniqueCount: Int = matchedKeywords.size,
+    val warningThreshold: Int = 3
 )
+
+enum class SttStatus { LOADING, READY, MODEL_MISSING, ERROR }
 
 /**
  * SpeechRecognizer defines the interface to convert raw audio streams into text.
@@ -26,6 +31,8 @@ data class RiskScore(
 interface SpeechRecognizer {
     val transcript: SharedFlow<String>
     val partialTranscript: SharedFlow<String>
+    val keywordTranscript: SharedFlow<String>
+    val status: StateFlow<SttStatus>
     fun feedAudio(pcmData: ByteArray, sampleRate: Int, channels: Int)
     fun reset()
 }
